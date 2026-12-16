@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["numpy>=2,<3", "scipy>=1.13,<2", "pillow>=11,<14", "imageio-ffmpeg>=0.6,<1"]
+# dependencies = ["numpy>=2,<3", "scipy>=1.13,<2", "pillow>=11,<14", "imageio-ffmpeg>=0.6,<1", "rasterio>=1.4,<2"]
 # ///
 """Local processing for the ski-map-sync agent skill."""
 
@@ -211,11 +211,25 @@ def cuts(plan, data):
 
 def main():
     cli = argparse.ArgumentParser()
-    cli.add_argument("action", choices=["inspect", "render", "fetch"])
-    cli.add_argument("plan", type=Path)
+    cli.add_argument("action", choices=["inspect", "render", "fetch", "moments"])
+    cli.add_argument(
+        "plan", type=Path, help="plan JSON or existing 29.97 fps MP4 for moments"
+    )
+    cli.add_argument("--start", type=float, help="start in edited seconds for moments")
     cli.add_argument("folder", type=Path)
     cli.add_argument("--xml-only", action="store_true", help="Skip the flattened MP4")
     args = cli.parse_args()
+    from output import moments
+
+    if args.action == "moments":
+        if args.start is None or args.xml_only:
+            cli.error("moments requires --start SECONDS and a master MP4")
+        folder = args.folder.resolve()
+        folder.mkdir(parents=True, exist_ok=True)
+        moments(args.plan.resolve(), folder / "moments-30s.mp4", args.start, FF)
+        return
+    if args.start is not None:
+        cli.error("--start applies to moments only")
     plan = json.loads(args.plan.read_text())
     folder = args.folder.resolve()
     if args.action == "fetch":
@@ -237,6 +251,13 @@ def main():
     timeline(plan, shots, folder)
     if not args.xml_only:
         export(shots, folder, FF, FPS)
+        if "moments_start" in plan:
+            moments(
+                folder / "highlights.mp4",
+                folder / "moments-30s.mp4",
+                plan["moments_start"],
+                FF,
+            )
 
 
 if __name__ == "__main__":

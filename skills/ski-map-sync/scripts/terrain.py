@@ -1,4 +1,4 @@
-"""Render local Terrarium height tiles and optional OSM pistes in an oblique view."""
+"""Render local Terrarium height tiles and optional OSM pistes in a heading-up view."""
 
 import datetime as dt
 import subprocess as sp
@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 import numpy as np
+from elevation import face_angle, fetch_usgs, local_surface, orientation
 from PIL import Image, ImageDraw, ImageFont
 from scipy.ndimage import map_coordinates
 
@@ -49,12 +50,18 @@ def fetch(plan, folder):
             payload = response.read()
         path.write_bytes(payload)
 
-    for i in range(left, r + 1):
-        for j in range(t, b + 1):
-            download(
-                f"https://s3.amazonaws.com/elevation-tiles-prod/terrarium/14/{i}/{j}.png",
-                folder / f"{i}-{j}.png",
-            )
+    if plan.get("dem") == "usgs":
+        if not plan.get("geotiffs"):
+            fetch_usgs(plan["bounds"], folder)
+    elif plan.get("dem", "terrarium") == "terrarium":
+        for i in range(left, r + 1):
+            for j in range(t, b + 1):
+                download(
+                    f"https://s3.amazonaws.com/elevation-tiles-prod/terrarium/14/{i}/{j}.png",
+                    folder / f"{i}-{j}.png",
+                )
+    else:
+        raise ValueError("Choose usgs or terrarium")
     if plan.get("trails", True):
         download(
             "https://api.openstreetmap.org/api/0.6/map?bbox="
@@ -97,12 +104,23 @@ def render(plan, start, data, shots, out, ff, fps):
         a = np.array(Image.open(folder / f"{i}-{j}.png")).astype(float)
         return a[:, :, 0] * 256 + a[:, :, 1] + a[:, :, 2] / 256 - 32768
 
-    dem = np.block(
-        [[read(i, j) for i in range(left, right + 1)] for j in range(top, bottom + 1)]
-    )
+    usgs = plan.get("dem") == "usgs"
+    if usgs:
+        files = plan.get("geotiffs") or sorted(folder.glob("USGS_1M_*.tif"))
+        if not files:
+            raise ValueError("Missing 3DEP tiles. Run fetch or supply geotiffs.")
+    elif plan.get("dem", "terrarium") == "terrarium":
+        dem = np.block(
+            [
+                [read(i, j) for i in range(left, right + 1)]
+                for j in range(top, bottom + 1)
+            ]
+        )
+    else:
+        raise ValueError("Choose usgs or terrarium")
     osm = (
         ET.parse(folder / "mountain.osm")
-        if (folder / "mountain.osm").exists()
+        if plan.get("trails", True) and (folder / "mountain.osm").exists()
         else ET.Element("osm")
     )
     nodes = {
@@ -129,21 +147,6 @@ def render(plan, start, data, shots, out, ff, fps):
             mode="nearest",
         )
 
-    def grades(u, dur):
-        sel = (t > u - 16) & (t < u + dur + 16)
-        T = t[sel]
-        a = x[sel]
-        b = y[sel]
-        D = np.r_[0, np.cumsum(np.hypot(np.diff(a) * meters_lon, np.diff(b) * 111000))]
-        ts = np.arange(u, u + dur + 0.1, 0.05)
-        dist = np.interp(ts, T, D)
-        ds = np.linspace(-15, 15, 31)
-        q = np.clip(dist, 15, D[-1] - 15)[:, None] + ds
-        elev = alt(np.interp(q, D, a), np.interp(q, D, b))
-        slope = np.degrees(np.arctan(-(elev @ ds) / (ds @ ds)))
-        good = (D[-1] >= 30) & (np.interp(ts, T, v[sel]) > 1.2)
-        return ts, np.where(good, slope, np.nan)
-
     def build(u, dur, brake):
         mid = u + dur / 2
         cx = np.interp(mid, t, x)
@@ -151,42 +154,53 @@ def render(plan, start, data, shots, out, ff, fps):
         tx, ty = tile(cx, cy)
         if not left <= tx < right + 1 or not top <= ty < bottom + 1:
             raise ValueError("Clip outside terrain")
-        cz = alt(np.array([cx]), np.array([cy]))[0]
         from functools import lru_cache
 
         from scipy.ndimage import gaussian_filter
 
-        scale = 0.88
+        correct, slow = brake_model(brake, dur)
+
+        def corrected(times):
+            return u + correct(times - u)
+
+        def offset(times):
+            q = corrected(times)
+            return (np.interp(q, t, x) - cx) * meters_lon, (
+                np.interp(q, t, y) - cy
+            ) * 111000
+
+        if usgs:
+            sample = local_surface(files, cx, cy)
+        else:
+
+            def sample(east, north):
+                return alt(cx + east / meters_lon, cy + north / 111000)
+
+        ts = np.arange(u, u + dur + 0.1, 0.05)
+        east, north = offset(ts)
+        angles = face_angle(sample, east, north)
+        sn, cs = orientation(east[-1] - east[0], north[-1] - north[0])
+        scale = 1.48
 
         def proj(lon, lat):
-            z = alt(lon, lat)
-            return (
-                360 - (lon - cx) * meters_lon * scale,
-                332 + ((lat - cy) * 111000 * 0.68 - (z - cz) * 1.11) * scale,
-                z,
-            )
+            e = (lon - cx) * meters_lon
+            n = (lat - cy) * 111000
+            return 360 + (e * cs - n * sn) * scale, 336 - (e * sn + n * cs) * scale
 
-        yy, xx = np.mgrid[-1200:1201:3, -420:421:3]
-        X, Y, Z = proj(cx - xx / meters_lon, cy + yy / 111000)
-        Z = gaussian_filter(Z, 0.86)
-        gy, gx = np.gradient(Z, 3)
-        L = (0.48 - 0.94 * gx + 0.32 * gy) / np.sqrt(1 + 2.5 * (gx**2 + gy**2))
-        L += 2.1 * (L - gaussian_filter(L, 4)) + 0.03 * (Z - gaussian_filter(Z, 6))
-        L = np.clip(0.54 + (L - 0.45) * 1.26, 0, 1)
-
-        def raster(data):
-            rows = np.arange(660)
-            f = []
-            for i in range(Y.shape[1]):
-                a = Y[:, i]
-                ix = np.where(
-                    np.diff(np.r_[np.minimum.accumulate(a[::-1])[::-1], 1e6]) > 0.001
-                )[0]
-                f.append(np.interp(rows, a[ix], data[ix, i]))
-            return np.array([np.interp(np.arange(720), X[0], r) for r in np.array(f).T])
-
-        H = raster(Z)
-        light = raster(L)
+        yy, xx = np.mgrid[0:660, 0:720]
+        rightward = (xx - 360) / scale
+        forward = (336 - yy) / scale
+        H = sample(rightward * cs + forward * sn, -rightward * sn + forward * cs)
+        H = gaussian_filter(H, 1.95)
+        gy, gx = np.gradient(H * scale)
+        light = np.clip(
+            0.54
+            + (0.79 * gx + 0.52 * gy) / np.sqrt(1 + gx**2 + gy**2)
+            + 0.0013 * (H - H[336, 360])
+            + 0.08 * (H - gaussian_filter(H, 10)),
+            0,
+            1,
+        )
         colors = np.stack(
             [
                 np.interp(light, [0, 0.36, 0.68, 1], ch)
@@ -195,7 +209,7 @@ def render(plan, start, data, shots, out, ff, fps):
             axis=2,
         )
         colors -= (
-            np.exp(-((np.minimum(H % 25, 25 - H % 25) / 0.75) ** 2))[:, :, None] * 28
+            np.exp(-((np.minimum(H % 10, 10 - H % 10) / 0.32) ** 2))[:, :, None] * 35
         )
         colors += np.random.default_rng(17).normal(0, 1, H.shape)[:, :, None]
         area = Image.fromarray(np.clip(colors, 0, 255).astype("uint8"))
@@ -203,25 +217,21 @@ def render(plan, start, data, shots, out, ff, fps):
         for lift, line in ways:
             if abs(line[:, 0] - cx).min() > 0.009 or abs(line[:, 1] - cy).min() > 0.014:
                 continue
-            p, q, _ = proj(*line.T)
+            p, q = proj(*line.T)
             points = list(zip(p, q))
             a.line(
                 points,
-                (15, 44, 62, 170) if lift else (242, 252, 255, 132),
-                3 if lift else 5,
+                (13, 31, 54, 255) if lift else (242, 252, 255, 132),
+                5 if lift else 6,
                 joint="curve",
             )
             if lift:
                 for i, j in points:
                     a.ellipse((i - 4, j - 4, i + 4, j + 4), "#193852")
-        correct, slow = brake_model(brake, dur)
-
-        def corrected(times):
-            return u + correct(times - u)
 
         def route(times):
             times = corrected(times)
-            p, q, _ = proj(np.interp(times, t, x), np.interp(times, t, y))
+            p, q = proj(np.interp(times, t, x), np.interp(times, t, y))
             return list(zip(p, q))
 
         track = route(np.arange(u - 23, u + dur + 23, 0.2))
@@ -271,13 +281,17 @@ def render(plan, start, data, shots, out, ff, fps):
             d,
             360,
             776,
-            "© OpenStreetMap contributors  ·  Mapzen",
-            29,
+            ("© OpenStreetMap contributors  ·  " if ways else "")
+            + ("USGS 3DEP" if usgs else "Mapzen"),
+            27,
             "#b8cada",
             "mm",
             5,
         )
-        ts, angles = grades(u, dur)
+        d.line((38, 544, 112, 544), "white", 4)
+        for x0 in (38, 112):
+            d.line((x0, 535, x0, 549), "white", 4)
+        txt(d, 75, 569, "50 m", 25, "white", "mm")
         for xc, title in [(128, "KM/H"), (360, "SLOPE"), (592, "ALT  ·  M")]:
             txt(d, xc, 702, title, 31, amber, "mm", 2)
         for xc in (245, 475):
@@ -285,7 +299,13 @@ def render(plan, start, data, shots, out, ff, fps):
         d.line((38, 743, 682, 743), "#445563", 2)
         d.ellipse((604, 108, 688, 192), (9, 32, 51, 198), outline="#dae9ee", width=2)
         txt(d, 646, 135, "N", 27, "white", "mm")
-        d.polygon([(646, 181), (631, 151), (646, 157), (661, 151)], amber)
+        d.polygon(
+            [
+                (646 - r * sn + a * cs, 164 - r * cs - a * sn)
+                for r, a in [(15, 0), (-10, -11), (-6, 0), (-10, 11)]
+            ],
+            amber,
+        )
         mask = Image.new("L", (720, 820))
         ImageDraw.Draw(mask).rounded_rectangle((1, 1, 718, 818), 52, 255)
 

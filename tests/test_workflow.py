@@ -71,3 +71,68 @@ class Workflow(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 list(cuts(plan, np.array([[0, 4]])))
+
+    def test_face_vs_traverse(self):
+        from elevation import face_angle
+
+        # A flat traverse across a 30 degree face must still display 30 degrees.
+        east = np.arange(50.0)
+        north = np.zeros_like(east)
+        result = face_angle(lambda x, y: 1000 + y / np.sqrt(3), east, north)
+        np.testing.assert_allclose(result, 30, atol=0.001)
+
+    def test_rough_ground(self):
+        from elevation import face_angle
+
+        origin = np.zeros(20)
+        self.assertTrue(
+            np.isnan(face_angle(lambda x, y: 20 * (x > 0), origin, origin)).all()
+        )
+
+    def test_heading(self):
+        from elevation import orientation
+
+        for e, n in [(0, 0), (0, 100), (50, 20), (-10, -10), (10, 0)]:
+            sn, cs = orientation(e, n)
+            self.assertAlmostEqual(e * cs - n * sn, 0)
+            self.assertAlmostEqual(e * sn + n * cs, np.hypot(e, n))
+        self.assertEqual(orientation(0, 0), (0, 1))
+
+    def test_local_tiles(self):
+        import rasterio
+        from elevation import local_surface
+
+        with tempfile.TemporaryDirectory() as root:
+            files = []
+            for start, height in [(-400, 1100), (0, 1200)]:
+                path = Path(root) / f"tile{height}.tif"
+                with rasterio.open(
+                    path,
+                    "w",
+                    driver="GTiff",
+                    width=400,
+                    height=800,
+                    count=1,
+                    dtype="float32",
+                    crs="+proj=aeqd +lat_0=0 +lon_0=0 +datum=WGS84 +units=m",
+                    transform=rasterio.transform.from_origin(start, 400, 1, 1),
+                ) as dest:
+                    dest.write(np.full((800, 400), height, dtype="float32"), 1)
+                files.append(path)
+            sample = local_surface(files, 0, 0)
+            np.testing.assert_allclose(
+                sample(np.array([-100.0, 100.0]), np.zeros(2)), [1100, 1200]
+            )
+            with self.assertRaises(ValueError):
+                local_surface(files[:1], 0, 0)(np.array([100.0]), np.zeros(1))
+
+    def test_moments_guard(self):
+        from output import moments
+
+        with tempfile.TemporaryDirectory() as root:
+            dest = Path(root) / "test.mp4"
+            with self.assertRaises(ValueError):
+                moments(dest, dest, -1, [])
+            dest.touch()
+            with self.assertRaises(FileExistsError):
+                moments(dest, dest, 0, [])

@@ -1,6 +1,6 @@
 ---
 name: ski-map-sync
-description: Turn ski or snowboard POV footage plus Slopes GPX into a GPS-synced highlight edit with terrain, speed, slope, elevation, a 4K video and editable Final Cut Pro timeline. Use for 滑雪精华、滑行视频配地图、Slopes 轨迹校时 or revising these edits.
+description: Turn ski or snowboard POV footage plus Slopes GPX into a GPS-synced highlight edit with terrain, speed, slope, elevation, a 4K video and editable Final Cut Pro timeline. Use for 滑雪精华、滑行视频配地图、Slopes 轨迹校时 朋友圈 30 秒滑雪短片 or revising these edits.
 ---
 
 # Ski Map Sync
@@ -34,9 +34,19 @@ run_ski_tool ski.py inspect "$RUN/plan.json" "$RUN/analysis"
 
 - When the skier stops before the GPX speed reaches zero, sample frames around the stop. Use brake only for a terminal stop. Its three numbers are seconds from the cut's first frame to the last moving GPS sample, visually observed stop and first zero-speed GPS sample. The third may lie beyond the cut. Check the values against the GPX. The tool decelerates to zero, freezes position and hides slope at low speed. Avoid extrapolating through long gaps. The HUD uses a fixed local terrain view, so split long shots before the marker exits the panel.
 
+## Select a short version when requested
+
+For a 30-second social or 朋友圈 cut, review the actual edited footage and choose 900 consecutive frames with a clear opening and natural finish. Add `moments_start` to the plan as seconds from the start of the **edited master**, with at least 30.03 seconds remaining. Prefer aligned cut boundaries. Deliver the full edit and moments-30s.mp4 if both were requested. For an existing 29.97 fps master, use the standalone command below with your chosen start. Avoid rerendering the whole project. Preserve the horizontal framing unless asked for another aspect ratio.
+
+```sh
+run_ski_tool ski.py moments "$MASTER" "$RUN/social" --start "$START_SECONDS"
+```
+
+Verify 30.00 s, 1920×1080, stereo audio, uncropped terrain and a clean last frame. If the master is too short, choose more original footage when in scope or explain the limitation. Save to the requested destination without overwriting unrelated files. Do not post to social networks without explicit authorization.
+
 ## Render and verify
 
-Use local Terrarium tiles when available. Otherwise the explicit fetch step sends only tile indexes and a bounding box to AWS and OpenStreetMap. Prefer a rounded resort-wide box. Respect offline requests and applicable location permissions. Validate bounds in west,south,east,north order, with room for the terrain around selected shots. For large excursions trim the box to selected runs. If trails are unavailable set trails to false and use terrain alone.
+For US ski areas prefer USGS 3DEP 1 m bare-earth terrain. Set `"dem": "usgs"` in the private plan before fetch. Prefer existing tiles via `"geotiffs": ["/absolute/path/to/tile.tif"]` and include adjacent coverage at least 400 m around every shot centre. Otherwise fetch queries the National Map and downloads matching GeoTIFFs. Reserve disk space first. For areas without coverage, use `"dem": "terrarium"`, fetch again, and disclose the lower resolution. The explicit fetch command sends the bounding box or derived tile indexes to USGS, AWS and optionally OpenStreetMap. Skip fetch entirely when using local files offline. Prefer a rounded resort-wide box. Respect offline requests and applicable location permissions. Validate bounds in west,south,east,north order, with room for the terrain around selected shots. For large excursions trim the box to selected runs. If trails are unavailable set trails to false and use terrain alone.
 
 ```sh
 run_ski_tool ski.py fetch "$RUN/plan.json" "$RUN/terrain"
@@ -44,6 +54,7 @@ run_ski_tool ski.py render "$RUN/plan.json" "$RUN/output"
 ```
 
 - For edits, reuse cached tiles and render into a fresh directory. Outputs are highlights.mp4, map.mov and edit.fcpxml. Use --xml-only to skip the MP4 when requested. Keep the MOV in place. If source timecode is absent or suspicious, use a local FCPXML export under the optional reference key with matching original paths. Check that the timeline links to the intended media.
+- Each shot uses a stable up-screen direction from the start to end of its GPS track. Check the rotating north arrow and 50 m scale against turns, ridges and lift crossings. This is travel direction, which may differ from the camera view. Split hairpins and shots with near-zero displacement when the heading is misleading. The terrain angle uses a plane fitted within a 12 m radius. Show a dash when nearly stationary or when the fit is unreliable near cliffs. Explain that summer bare earth may differ from snow or groomed terrain.
 - Decode the export and inspect frames at each cut and around stops. Check duration, audio, marker visibility, speed, slope and elevation. Compare with source frames and GPX. Correct errors and render again. Report estimates and uncertain sections. Never claim frame accuracy from sparse GPS.
 - If Final Cut is requested or available as the intended editor, use Computer Use to import the new XML and open its project. Check project name, duration, paired clip counts, media status and viewer framing. For the supplied 720×820 panel on UHD use Fit, scale 37.96%, X 1476 and Y 586 px. Verify visually. If no editor is available deliver the files and state that import is unverified.
 - Return local deliverables and relevant limitations. For an explicit cache-cleanup request use Final Cut's Delete Generated Library Files on the intended library, select only Render Files, leave optimized media, proxy and masks unchecked, and verify free space and originals. Close the library if needed to prevent immediate regeneration. Never delete library internals manually.

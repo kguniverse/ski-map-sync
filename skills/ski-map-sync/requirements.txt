@@ -2,3 +2,4 @@ numpy>=2,<3
 scipy>=1.13,<2
 pillow>=11,<14
 imageio-ffmpeg>=0.6,<1
+rasterio>=1.4,<2

@@ -180,3 +180,79 @@ def export(shots, out, ff, fps):
         ],
         check=True,
     )
+
+
+def moments(source, target, start, ff):
+    """Export a continuous 900-frame section from the 29.97 fps master at 30 fps."""
+    import math
+    import tempfile
+
+    if not math.isfinite(start) or start < 0:
+        raise ValueError("Expected a nonnegative start in seconds")
+    if target.exists():
+        raise FileExistsError(target)
+    start_frame = round(start * 30000 / 1001)
+    graph = (
+        "[0:v]trim=end_frame=900,settb=1/30,setpts=N,scale=1920:1080:flags=lanczos,fade=t=out:st=29.6:d=0.4[v];"
+        "[0:a]atrim=duration=30.03,asetpts=PTS-STARTPTS,atempo=1.001,apad,atrim=duration=30,afade=t=in:d=0.1,afade=t=out:st=29.55:d=0.45[a]"
+    )
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        dest = Path(tmp) / "moments.mp4"
+        result = sp.run(
+            ff
+            + [
+                "-progress",
+                "pipe:1",
+                "-nostats",
+                "-ss",
+                str(start_frame * 1001 / 30000),
+                "-i",
+                str(source),
+                "-filter_complex",
+                graph,
+                "-map",
+                "[v]",
+                "-map",
+                "[a]",
+                "-r",
+                "30",
+                "-t",
+                "30",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "6",
+                "-preset",
+                "veryfast",
+                "-profile:v",
+                "high",
+                "-pix_fmt",
+                "yuv420p",
+                "-b:v",
+                "6800k",
+                "-maxrate",
+                "8500k",
+                "-bufsize",
+                "14M",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "160k",
+                "-movflags",
+                "+faststart",
+                str(dest),
+            ],
+            stdout=sp.PIPE,
+            text=True,
+            check=True,
+        )
+        frames = [
+            int(s.split("=")[1])
+            for s in result.stdout.splitlines()
+            if s.startswith("frame=")
+        ]
+        if not frames or frames[-1] != 900:
+            raise ValueError(
+                "Select an earlier start. The master needs 900 remaining frames (30.03 s)."
+            )
+        dest.rename(target)
