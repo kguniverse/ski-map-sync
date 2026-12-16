@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ski Map Sync"
+  short_description: "Sync ski footage to Slopes and edit a 4K highlight reel"
+  default_prompt: "Use $ski-map-sync to select highlights from my ski footage, sync my Slopes GPX, and create a 4K edit with a terrain map and a Final Cut timeline."
